@@ -1,0 +1,7 @@
+[
+  { "code": "V1", "month": "2025-03", "startDate": "2025-03-10", "endDate": "2025-03-20", "slots": 6, "fxReference": 1050, "allocationMethod": "equal" },
+  { "code": "V2", "month": "2025-06", "startDate": "2025-06-02", "endDate": "2025-06-12", "slots": 6, "fxReference": 1200, "allocationMethod": "equal" },
+  { "code": "V3", "month": "2025-09", "startDate": "2025-09-08", "endDate": "2025-09-18", "slots": 8, "fxReference": 1380, "allocationMethod": "by_cost" },
+  { "code": "V4", "month": "2025-11", "startDate": "2025-11-03", "endDate": "2025-11-13", "slots": 8, "fxReference": 1450, "allocationMethod": "by_cost" },
+  { "code": "V5", "month": "2025-12", "startDate": "2025-12-01", "endDate": "2025-12-11", "slots": 8, "fxReference": 1480, "allocationMethod": "by_cost" }
+]

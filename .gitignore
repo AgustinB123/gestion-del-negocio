@@ -1,5 +1,17 @@
-.env.local
-.env*.local
+# Secretos: NUNCA se suben (solo .env.example, que no lleva valores reales)
+.env
+.env.*
+!.env.example
+*.local
+
 node_modules/
 .next/
+out/
+*.tsbuildinfo
+next-env.d.ts
+.vercel/
 .DS_Store
+npm-debug.log*
+
+# Datos reales del negocio para importar: quedan en tu máquina
+/data/
