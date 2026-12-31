@@ -2,6 +2,7 @@
  * Fórmulas del negocio, puras y auditables: cada resultado trae el desglose y la fórmula usada.
  *
  *   costo base (ARS)   = (precio_usd + envio_usd) × fx_compra          [fx_compra o, si falta, el dólar de referencia del viaje]
+ *   gastos del viaje   = solo los de estado `active`: los `moved_to_loose` / `archived` valen 0 (ya viven en Cosas Sueltas; evita doble conteo)
  *   gastos a repartir  = Σ gastos del viaje con allocate = true, pasados a ARS (USD × fx del gasto o, si falta, el del viaje)
  *   prorrateo equal    = gastos a repartir ÷ cantidad de equipos del viaje
  *   prorrateo by_cost  = gastos a repartir × costo base del equipo ÷ Σ costos base del viaje
@@ -13,7 +14,7 @@
  *   precio             = precio de venta si está vendida; si no, el esperado (base "esperado"); fallada = sin precio (pérdida del costo total)
  *   neto en USD        = precio ÷ fx_recompra_usd − costo total ÷ fx_compra   (solo si hay fx_recompra_usd)
  */
-import type { AllocationMethod, ExpenseKind, SaleStatus } from "@/db/schema";
+import type { AllocationMethod, ExpenseKind, ExpenseStatus, SaleStatus } from "@/db/schema";
 
 export const toNum = (v: string | number | null | undefined): number | null => (v === null || v === undefined || v === "" ? null : Number(v));
 const cents = (n: number) => Math.round(n * 100);
@@ -41,7 +42,12 @@ export interface ExpenseInput {
   amount: number;
   fx: number | null;
   allocate: boolean;
+  /** Si falta se asume `active` (compatibilidad con quien todavía no lo informa). */
+  status?: ExpenseStatus;
 }
+
+/** Monto efectivo de un gasto en el viaje: su monto si está activo, 0 si fue transferido o archivado. */
+export const isActiveExpense = (e: { status?: ExpenseStatus }) => (e.status ?? "active") === "active";
 
 export interface ExpenseArs {
   arsAmount: number;
@@ -80,12 +86,14 @@ export interface TripPool {
   /** Lo que NO se reparte (compras extra): se informa aparte, vinculado al viaje. */
   separateArs: number;
   items: (ExpenseInput & ExpenseArs)[];
+  /** Gastos dejados afuera por no estar activos (transferidos / archivados): se informan, no se suman. */
+  excludedCount: number;
 }
 
 export function tripPool(expenses: ExpenseInput[], tripFx: number): TripPool {
-  const items = expenses.map((e) => ({ ...e, ...expenseToArs(e, tripFx) }));
+  const items = expenses.filter(isActiveExpense).map((e) => ({ ...e, ...expenseToArs(e, tripFx) }));
   const sum = (xs: typeof items) => fromCents(xs.reduce((a, e) => a + cents(e.arsAmount), 0));
-  return { allocatableArs: sum(items.filter((e) => e.allocate)), separateArs: sum(items.filter((e) => !e.allocate)), items };
+  return { allocatableArs: sum(items.filter((e) => e.allocate)), separateArs: sum(items.filter((e) => !e.allocate)), items, excludedCount: expenses.length - items.length };
 }
 
 export interface MacResult {

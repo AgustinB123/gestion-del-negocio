@@ -163,6 +163,9 @@ export const hashRow = (r: Pick<MacRow, "tripCode" | "purchaseNo" | "orderId" | 
     .slice(0, 32);
 
 const addDays = (iso: string, days: number) => new Date(Date.parse(iso) + days * 86_400_000).toISOString().slice(0, 10);
+const daysBetween = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86_400_000);
+/** Más de esto entre venta y cobro se considera sospechoso (un cobro en 2029 por una venta de 2026 es un typo de año). */
+const MAX_DAYS_SALE_TO_COLLECTION = 120;
 
 // ---------- Vista previa ----------
 
@@ -248,6 +251,9 @@ export function buildPreview(text: string, ctx: PreviewContext): Preview {
       const present = chain.filter((c): c is [string, string] => c[1] !== null);
       for (let k = 1; k < present.length; k++) {
         if (present[k]![1] < present[k - 1]![1]) warn(undefined, `la fecha de ${present[k]![0]} (${present[k]![1]}) es anterior a la de ${present[k - 1]![0]} (${present[k - 1]![1]}): ¿typo?`);
+      }
+      if (saleDate && collectionDate && daysBetween(saleDate, collectionDate) > MAX_DAYS_SALE_TO_COLLECTION) {
+        warn("collectionDate", `el cobro (${collectionDate}) es ${daysBetween(saleDate, collectionDate)} días posterior a la venta (${saleDate}): ¿typo de año?`);
       }
       if (trip) {
         for (const [f, d] of [["orderDate", orderDate], ["pickupDate", pickupDate]] as const) {

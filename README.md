@@ -19,6 +19,9 @@ PWA offline-first (Next.js App Router · TypeScript estricto · Tailwind · Driz
 | `src/import/table.ts`, `macbooks.ts` | Lector TSV/CSV y vista previa con validaciones y detección de duplicados |
 | `src/import/commit.ts`, `trips.ts` | Importación transaccional e idempotente; alta de viajes desde JSON |
 | `scripts/import-macbooks.mts` | CLI: `import:preview` (no escribe) e `import:commit` |
+| `drizzle/0001_traslado_gastos.sql` | Migración: estado del gasto, trazabilidad en cosas sueltas, `app_settings`, `expense_transfers` |
+| `src/services/expense-transfer.ts`, `settings.ts`, `trip-summary.ts` | Traslado gasto → cosa suelta (transaccional, idempotente), ajustes y resumen del viaje |
+| `src/sync/outbox.ts`, `src/app/api/**` | Cola offline `MOVE_TRIP_EXPENSE_TO_LOOSE_ITEM` y endpoints. Ver `docs/traslado-gastos.md` |
 | `fixtures/` | Planilla y viajes de **ejemplo** (datos inventados) usados por los tests |
 
 ## Uso

@@ -15,6 +15,17 @@ export const ALLOCATION_METHODS = ["equal", "by_cost"] as const;
 export type AllocationMethod = (typeof ALLOCATION_METHODS)[number];
 export const EXPENSE_KINDS = ["obligatorio", "imprevisto", "compra_extra"] as const;
 export type ExpenseKind = (typeof EXPENSE_KINDS)[number];
+/** `active` cuenta en el viaje; `moved_to_loose` (visible como "Transferido") y `archived` (oculto) quedan fuera de todo cálculo. */
+export const EXPENSE_STATUSES = ["active", "moved_to_loose", "archived"] as const;
+export type ExpenseStatus = (typeof EXPENSE_STATUSES)[number];
+export const LOOSE_STATUSES = ["en_prueba", "vendiendo", "descartado"] as const;
+export type LooseStatus = (typeof LOOSE_STATUSES)[number];
+export const LOOSE_ORIGINS = ["manual", "import", "trip_expense_transfer"] as const;
+export type LooseOrigin = (typeof LOOSE_ORIGINS)[number];
+export const TRANSFER_MODES = ["archive_exclude", "delete_after_move", "keep_reference_only"] as const;
+export type TransferMode = (typeof TRANSFER_MODES)[number];
+export const OUTBOX_OPERATIONS = ["create", "update", "delete", "MOVE_TRIP_EXPENSE_TO_LOOSE_ITEM"] as const;
+export type OutboxOperation = (typeof OUTBOX_OPERATIONS)[number];
 
 /** Valores como literales (en un CHECK no se admiten parámetros). Solo recibe constantes del código, nunca entrada de usuario. */
 const inList = (col: unknown, values: readonly string[]) => sql`${col} in (${sql.raw(values.map((v) => `'${v.replace(/'/g, "''")}'`).join(", "))})`;
@@ -149,9 +160,18 @@ export const tripExpenses = pgTable(
     allocate: boolean("allocate").notNull().default(true),
     notes: text("notes"),
     createdAt: ts("created_at").notNull().defaultNow(),
+    /** Ciclo de vida: solo `active` entra en el prorrateo y los totales del viaje. */
+    status: text("status").$type<ExpenseStatus>().notNull().default("active"),
+    /** Cosa Suelta a la que se pasó (vínculo de auditoría; si se borra la cosa suelta queda en null, no se pierde el gasto). */
+    movedToLooseItemId: uuid("moved_to_loose_item_id").references((): AnyPgColumn => looseItems.id, { onDelete: "set null" }),
+    movedAt: ts("moved_at"),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
   },
   (t) => [
     index("trip_expenses_trip_idx").on(t.tripId),
+    index("trip_expenses_trip_status_idx").on(t.tripId, t.status),
+    check("trip_expenses_status_valid", inList(t.status, EXPENSE_STATUSES)),
+    check("trip_expenses_moved_consistent", sql`${t.status} = 'active' or ${t.movedAt} is not null`),
     check("trip_expenses_kind_valid", inList(t.kind, EXPENSE_KINDS)),
     check("trip_expenses_currency_valid", inList(t.currency, ["ARS", "USD"])),
     check("trip_expenses_amount_positive", sql`${t.amount} > 0`),
@@ -179,9 +199,24 @@ export const looseItems = pgTable(
     soldOn: day("sold_on"),
     buyerId: uuid("buyer_id").references(() => buyers.id, { onDelete: "set null" }),
     notes: text("notes"),
+    status: text("status").$type<LooseStatus>().notNull().default("en_prueba"),
+    /** De dónde salió: carga manual, importación o traslado desde un gasto de viaje. */
+    originType: text("origin_type").$type<LooseOrigin>().notNull().default("manual"),
+    /** Trazabilidad ("Desde Viaje V4"). Sin FK al gasto a propósito: el gasto puede borrarse (`delete_after_move`) y el rastro sigue. */
+    sourceTripId: uuid("source_trip_id").references(() => trips.id, { onDelete: "set null" }),
+    sourceTripExpenseId: uuid("source_trip_expense_id"),
+    /** Conversión original, para no perderla: monto en USD y dólar vigente al crear (null si el gasto era en ARS). */
+    amountUsd: money("amount_usd"),
+    fxAtCreation: fx("fx_at_creation"),
     createdAt: ts("created_at").notNull().defaultNow(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    index("loose_items_source_trip_idx").on(t.sourceTripId),
+    /** Un gasto nunca genera dos cosas sueltas (última defensa contra el doble clic / dos dispositivos). */
+    uniqueIndex("loose_items_source_expense_uq").on(t.sourceTripExpenseId).where(sql`${t.sourceTripExpenseId} is not null`),
+    check("loose_items_status_valid", inList(t.status, LOOSE_STATUSES)),
+    check("loose_items_origin_valid", inList(t.originType, LOOSE_ORIGINS)),
     check("loose_items_qty", sql`${t.quantity} >= 1 and ${t.soldQuantity} between 0 and ${t.quantity}`),
     check("loose_items_cost", sql`${t.unitCost} >= 0 and (${t.unitSalePriceArs} is null or ${t.unitSalePriceArs} >= 0)`),
     check("loose_items_currency_valid", inList(t.costCurrency, ["ARS", "USD"])),
@@ -205,6 +240,8 @@ export const syncOutbox = pgTable(
     entity: text("entity").notNull(),
     operation: text("operation").notNull(),
     payload: jsonb("payload").notNull(),
+    /** Resultado de aplicarla en el servidor (incluye `outcome` y, si hubo conflicto, cómo se resolvió). */
+    result: jsonb("result"),
     status: text("status").notNull().default("pending"),
     attempts: integer("attempts").notNull().default(0),
     lastError: text("last_error"),
@@ -215,6 +252,38 @@ export const syncOutbox = pgTable(
     uniqueIndex("sync_outbox_key_uq").on(t.idempotencyKey),
     index("sync_outbox_status_idx").on(t.status, t.createdAt),
     check("sync_outbox_status_valid", inList(t.status, ["pending", "applied", "failed"])),
-    check("sync_outbox_operation_valid", inList(t.operation, ["create", "update", "delete"])),
+    check("sync_outbox_operation_valid", inList(t.operation, OUTBOX_OPERATIONS)),
+  ],
+);
+
+/** Ajustes de la app (clave → valor JSON). Las claves y sus valores válidos se validan en `src/services/settings.ts`. */
+export const appSettings = pgTable("app_settings", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").notNull(),
+  updatedAt: ts("updated_at").notNull().defaultNow(),
+});
+
+/**
+ * Auditoría de cada traslado gasto → cosa suelta. Una fila por gasto (único): sirve de historial y de idempotencia
+ * incluso con `delete_after_move`, cuando el gasto original ya no existe. `snapshot` guarda el gasto tal como era.
+ */
+export const expenseTransfers = pgTable(
+  "expense_transfers",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    sourceExpenseId: uuid("source_expense_id").notNull(),
+    tripId: uuid("trip_id")
+      .notNull()
+      .references(() => trips.id, { onDelete: "restrict" }),
+    looseItemId: uuid("loose_item_id").references(() => looseItems.id, { onDelete: "set null" }),
+    mode: text("mode").$type<TransferMode>().notNull(),
+    idempotencyKey: text("idempotency_key").notNull(),
+    snapshot: jsonb("snapshot").notNull(),
+    createdAt: ts("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("expense_transfers_expense_uq").on(t.sourceExpenseId),
+    index("expense_transfers_trip_idx").on(t.tripId),
+    check("expense_transfers_mode_valid", inList(t.mode, TRANSFER_MODES)),
   ],
 );

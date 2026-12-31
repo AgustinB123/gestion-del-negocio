@@ -8,6 +8,13 @@
       "when": 1798703656957,
       "tag": "0000_esquema_inicial",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798704340138,
+      "tag": "0001_traslado_gastos",
+      "breakpoints": true
     }
   ]
 }
